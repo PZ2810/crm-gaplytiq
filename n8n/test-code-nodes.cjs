@@ -3,24 +3,38 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function runNode(filename, inputs) {
-  const code = fs.readFileSync(path.join(__dirname, filename), "utf8");
+function runNode(filename, inputs, replacements = {}) {
+  let code = fs.readFileSync(path.join(__dirname, filename), "utf8");
+  for (const [placeholder, value] of Object.entries(replacements)) {
+    code = code.replace(placeholder, value);
+  }
   const $input = { all: () => inputs.map((json) => ({ json })) };
   const result = vm.runInNewContext(`(function () { ${code}\n})()`, { $input });
   return JSON.parse(JSON.stringify(result)).map((item) => item.json);
 }
 
-const sharedForm = { meta_form_id: "same-form", phone: "+12025550123", whatsapp_allowed: true };
-const adA = { ...sharedForm, meta_ad_id: "REPLACE_AD_A_ID" };
-const adB = { ...sharedForm, meta_ad_id: "REPLACE_AD_B_ID" };
+const formAnswers = { phone: "+12025550123", name: "Asha Rao", whatsapp_allowed: true };
+const adA = { ...formAnswers, meta_form_id: "2001", meta_ad_id: "1001" };
+const adB = { ...formAnswers, meta_form_id: "2002", meta_ad_id: "1002" };
 const routed = runNode("map-meta-ad.js", [
-  adA, adB, sharedForm, { ...adA, meta_ad_id: "unmapped" },
+  adA, adB, { ...formAnswers, meta_form_id: "2001" }, { ...adA, meta_ad_id: "1003" },
   { ...adB, whatsapp_allowed: false }, { ...adA, phone: "" },
-]);
+], { REPLACE_PIVOT_AD_ID: "1001", REPLACE_INTERNSHIP_AD_ID: "1002" });
 assert.deepEqual(routed.map((result) => result.template_name), [
-  "REPLACE_TEMPLATE_A", "REPLACE_TEMPLATE_B", "", "", "", "",
+  "pivot_lead_intro", "internship_lead_intro", "", "", "", "",
 ]);
-assert.deepEqual(routed.slice(0, 2).map((result) => result.lead.offer_label), ["Offer A", "Offer B"]);
+assert.deepEqual(routed.slice(0, 2).map((result) => result.lead.offer_label), ["Pivot", "Internship"]);
+assert.deepEqual(routed.slice(0, 2).map((result) => result.lead.meta_form_id), ["2001", "2002"]);
+assert.deepEqual(routed[0].whatsapp_payload, {
+  messaging_product: "whatsapp", to: "12025550123", type: "template",
+  template: {
+    name: "pivot_lead_intro", language: { code: "en" },
+    components: [{ type: "body", parameters: [{ type: "text", text: "Asha" }] }],
+  },
+});
+assert.equal(routed[1].whatsapp_payload.template.name, "internship_lead_intro");
+assert.ok(routed.slice(2).every((result) => result.whatsapp_payload === null));
+assert.equal(runNode("map-meta-ad.js", [{ ...adA, meta_ad_id: "REPLACE_PIVOT_AD_ID" }])[0].whatsapp_payload, null);
 
 const status = { statuses: [{ id: "wamid.delivered", status: "delivered" }] };
 const inbound = {
